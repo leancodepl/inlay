@@ -28,16 +28,6 @@ import io.flutter.embedding.engine.FlutterEngine
  */
 class InlayFlutterFragment : FlutterFragment() {
 
-    /**
-     * Optional override for the pop behaviour. When set, this is called
-     * instead of the default `activity.finish()` or back-dispatcher logic.
-     *
-     * Used by [InlayFlutterDialogFragment] to dismiss the dialog directly,
-     * bypassing `onBackPressedDispatcher` (which would re-enter the Flutter
-     * engine's own back-pressed callback and cause the activity to finish).
-     */
-    internal var onPopOverride: (() -> Unit)? = null
-
     override fun onAttach(context: Context) {
         // setUpFlutterEngine (inside super.onAttach) resolves the cached engine
         // group. When the fragment is restored from saved state after process
@@ -52,7 +42,13 @@ class InlayFlutterFragment : FlutterFragment() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        val customOnPop = onPopOverride
+        // Inside InlayFlutterDialogFragment, pop dismisses the dialog directly,
+        // bypassing onBackPressedDispatcher (which would re-enter the engine's
+        // own back-pressed callback and finish the activity). Resolved from
+        // the parent rather than a field set by it, so it also holds for a
+        // child restored after a config change.
+        val parentDialog = parentFragment as? InlayFlutterDialogFragment
+        val customOnPop: (() -> Unit)? = parentDialog?.let { dialog -> { dialog.dismiss() } }
         val useBackDispatcher =
             arguments?.getBoolean(ARG_USE_BACK_DISPATCHER, false) ?: false
         val resultId = arguments?.getString(InlayNavigator.EXTRA_RESULT_ID)
@@ -79,12 +75,15 @@ class InlayFlutterFragment : FlutterFragment() {
     override fun onDestroy() {
         // Removed without an explicit result (host disposed the fragment,
         // e.g. a Compose destination left the composition) - the caller
-        // still gets its callback, with null. deliverResult is exactly-once,
-        // so this is a no-op after pop(result).
-        InlayNavigator.deliverResult(
-            arguments?.getString(InlayNavigator.EXTRA_RESULT_ID),
-            null,
-        )
+        // still gets its result, null. deliverResult is exactly-once, so this
+        // is a no-op after pop(result). Skipped on a config change: the
+        // FragmentManager restores this fragment and the screen stays open.
+        if (activity?.isChangingConfigurations != true) {
+            InlayNavigator.deliverResult(
+                arguments?.getString(InlayNavigator.EXTRA_RESULT_ID),
+                null,
+            )
+        }
         super.onDestroy()
     }
 

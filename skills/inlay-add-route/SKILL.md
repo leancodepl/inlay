@@ -31,7 +31,9 @@ Schema files are the plain annotated Dart classes listed in the module's `inlay.
 
 A screen that returns a value to its caller declares `result:` on the annotation (e.g.
 `@InlayFlutterDialog('/confirm/:id', result: bool)`) — this generates typed result plumbing on
-both sides. See
+both sides. On Android, native callers get the result through a launcher registered up front
+(`InlayNavigator.registerForResult<R>(this) { ... }`, then `launcher.push(...)` /
+`launcher.presentDialog(...)`), so it survives the caller being recreated on rotation. See
 https://github.com/leancodepl/inlay/blob/main/docs/navigation.md#returning-results-from-screens
 
 ## 2. Regenerate

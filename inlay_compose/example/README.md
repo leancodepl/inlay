@@ -38,7 +38,7 @@ NavHost(navController, startDestination = "home") {
 ```kotlin
 import co.leancode.inlay.compose.InlayFlutterDialog
 
-var showDialog by remember { mutableStateOf(false) }
+var showDialog by rememberSaveable { mutableStateOf(false) }
 
 Button(onClick = { showDialog = true }) { Text("Delete") }
 

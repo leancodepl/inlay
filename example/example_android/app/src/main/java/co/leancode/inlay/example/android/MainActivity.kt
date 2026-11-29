@@ -16,6 +16,16 @@ import co.leancode.example_module.generated.ThemePickerDialog
 import co.leancode.example_module.generated.UserBadge
 
 class MainActivity : AppCompatActivity() {
+  // Native -> Flutter -> typed result back. Registered up front (like
+  // registerForActivityResult), so the result reaches the current
+  // MainActivity even when a rotation recreated it while Flutter was open.
+  private val counter = InlayNavigator.registerForResult<Long>(this) { count ->
+    showResult("Counter", count?.toString() ?: "dismissed")
+  }
+  private val confirmDialog = InlayNavigator.registerForResult<Boolean>(this) { confirmed ->
+    showResult("Confirm dialog", confirmed?.toString() ?: "dismissed")
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     setContentView(R.layout.activity_main)
@@ -28,10 +38,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     findViewById<Button>(R.id.btnCounter).setOnClickListener {
-      // Native -> Flutter -> typed result back (count: Long?).
-      InlayNavigator.push(this, CounterPage(seed = null)) { count ->
-        showResult("Counter", count?.toString() ?: "dismissed")
-      }
+      counter.push(CounterPage(seed = null))
     }
 
     findViewById<Button>(R.id.btnProfile).setOnClickListener {
@@ -61,13 +68,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     findViewById<Button>(R.id.btnConfirmDialog).setOnClickListener {
-      // Native -> Flutter dialog -> typed result back (confirmed: Boolean?).
-      InlayNavigator.presentDialog(
-        this,
-        ConfirmActionDialog(action = "delete", message = "Are you sure?"),
-      ) { confirmed ->
-        showResult("Confirm dialog", confirmed?.toString() ?: "dismissed")
-      }
+      confirmDialog.presentDialog(ConfirmActionDialog(action = "delete", message = "Are you sure?"))
     }
 
     findViewById<Button>(R.id.btnThemePickerDialog).setOnClickListener {

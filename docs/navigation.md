@@ -150,6 +150,20 @@ val fragment = InlayNavigator.createFragment(
 )
 ```
 
+For screens that return a result, register a launcher up front - the same shape as
+`registerForActivityResult` - and launch through it. See
+[Returning results on Android](#returning-results-on-android) for why.
+
+```kotlin
+class ContactsActivity : AppCompatActivity() {
+  private val counter = InlayNavigator.registerForResult<Long>(this) { count ->
+    // count: Long? - already decoded, null when dismissed
+  }
+
+  fun openCounter() = counter.push(CounterPage(seed = null))
+}
+```
+
 For **Jetpack Compose**, add the optional `inlay_compose` plugin and use the provided composable:
 
 ```yaml
@@ -174,23 +188,21 @@ Projects that don't use Compose should depend only on `inlay` - no Compose depen
 Add a `java:` section to `inlay.yaml` and the generator emits the route classes as plain Java
 (final classes with a constructor, getters, `equals`/`hashCode`, one file per class). The
 navigation API is the same Kotlin `InlayNavigator` object, reached as `InlayNavigator.INSTANCE`;
-result callbacks are Kotlin `Function1` lambdas, so they return `Unit.INSTANCE`:
+result launchers take a plain Java lambda (`InlayResultCallback`):
 
 ```java
 // Start a new Activity
 InlayNavigator.INSTANCE.push(context, new ContactDetailsPage("abc-123", null));
 
-// Typed result back from a Flutter screen (count: Long, null when dismissed)
-InlayNavigator.INSTANCE.push(context, new CounterPage(null), count -> {
-    // ...
-    return Unit.INSTANCE;
-});
+// Typed results: register launchers as fields (count: Long, null when dismissed) ...
+private final InlayResultLauncher<Long> counter =
+    InlayNavigator.INSTANCE.registerForResult(this, count -> { /* ... */ });
+private final InlayResultLauncher<Boolean> confirmDelete =
+    InlayNavigator.INSTANCE.registerForResult(this, confirmed -> { /* ... */ });
 
-// Flutter dialog over the current Activity, with a typed result
-InlayNavigator.INSTANCE.presentDialog(activity, new ConfirmDeleteDialog("42"), confirmed -> {
-    // ...
-    return Unit.INSTANCE;
-});
+// ... and launch through them
+counter.push(new CounterPage(null));
+confirmDelete.presentDialog(new ConfirmDeleteDialog("42"));
 
 // Or embed a Fragment in an existing Activity
 Fragment fragment = InlayNavigator.INSTANCE.createFragment(
@@ -199,7 +211,7 @@ Fragment fragment = InlayNavigator.INSTANCE.createFragment(
 ```
 
 The generated Java classes implement the same `FlutterRoute` / `FlutterRouteWithResult<R>`
-contracts as the Kotlin ones, so the typed overloads deliver already-decoded results. The
+contracts as the Kotlin ones, so the launchers deliver already-decoded results. The
 example's [`JavaHostActivity`](../example/example_android/app/src/main/java/co/leancode/inlay/example/android/JavaHostActivity.java)
 exercises all of this.
 
@@ -284,6 +296,10 @@ The `.inlayDialog` modifier uses UIKit's `.overFullScreen` presentation under th
 
 ```kotlin
 InlayNavigator.presentDialog(activity, ConfirmDeleteDialog(itemId = "42"))
+
+// Dialog with a result - through a launcher registered up front:
+private val confirmDelete = InlayNavigator.registerForResult<Boolean>(this) { confirmed -> }
+confirmDelete.presentDialog(ConfirmDeleteDialog(itemId = "42"))
 ```
 
 This shows an `InlayFlutterDialogFragment` - a `DialogFragment` with a transparent fullscreen window.
@@ -293,7 +309,7 @@ This shows an `InlayFlutterDialogFragment` - a `DialogFragment` with a transpare
 ```kotlin
 import co.leancode.inlay.compose.InlayFlutterDialog
 
-var showDialog by remember { mutableStateOf(false) }
+var showDialog by rememberSaveable { mutableStateOf(false) }
 
 Button(onClick = { showDialog = true }) { Text("Delete") }
 InlayFlutterDialog(
@@ -306,7 +322,7 @@ InlayFlutterDialog(
 )
 ```
 
-While `isPresented` is `true` the framework's transparent `InlayFlutterDialogFragment` is shown over the Activity. Do **not** wrap it in a Compose `Dialog` or a Compose Navigation `dialog()` destination - a `FragmentManager` cannot attach fragments inside a Compose dialog window, and the fragment manages its own window anyway. `onDismissRequest` fires when the dialog goes away for any reason (Flutter pop, barrier tap, back); for dialog routes declaring `result:`, `onResult` is invoked exactly once - with the decoded result, or `null` on dismissal without one. `InlayFlutterScreen` and `InlayNavigator.createFragment` take the same typed `onResult` parameter for full-screen embeds.
+While `isPresented` is `true` the framework's transparent `InlayFlutterDialogFragment` is shown over the Activity. Do **not** wrap it in a Compose `Dialog` or a Compose Navigation `dialog()` destination - a `FragmentManager` cannot attach fragments inside a Compose dialog window, and the fragment manages its own window anyway. `onDismissRequest` fires when the dialog goes away for any reason (Flutter pop, barrier tap, back); for dialog routes declaring `result:`, `onResult` is invoked exactly once - with the decoded result, or `null` on dismissal without one. `InlayFlutterScreen` takes the same typed `onResult` parameter for full-screen embeds. Both survive a config change: keep `isPresented` in `rememberSaveable` state, and a dialog open during a rotation stays open and reports to the recreated composable.
 
 ## Handling Native Routes (Flutter → Native)
 
@@ -721,8 +737,8 @@ when Android kills the process while a Flutter container is open and later resto
   (fragments, dialogs), never in an in-memory map, so `getInitialRouteData()` still returns the
   full route - non-path parameters included - after a restore.
 
-Result callbacks (`onResult`) are the exception: like Activity result callbacks they live in
-process memory and are not restored.
+Pending results are the exception: like Activity result callbacks they live in process memory
+and are not restored - after process death the restored Flutter screen pops into a no-op.
 
 ### Plugin Registration (`setOnEngineCreated`)
 
@@ -754,15 +770,17 @@ Declare a result type on a route annotation and the generator emits typed plumbi
 The result type joins the schema fingerprint. Dismissal without an explicit result delivers
 `null`, exactly once.
 
-**Native → Flutter** (native awaits): `push`/`presentDialog` take an `onResult` callback;
-so do the declarative wrappers - SwiftUI's `.inlayDialog(onResult:)` and Compose's
-`InlayFlutterScreen`/`InlayFlutterDialog` (`onResult =`). The callbacks are **typed**:
+**Native → Flutter** (native awaits): on iOS `push`/`presentDialog` take an `onResult`
+callback; on Android you launch through an `InlayResultLauncher` from
+`InlayNavigator.registerForResult` (see below). The declarative wrappers take `onResult` on
+both platforms - SwiftUI's `.inlayDialog(onResult:)` and Compose's
+`InlayFlutterScreen`/`InlayFlutterDialog` (`onResult =`). Results are **typed**:
 routes declaring `result:` generate classes implementing `FlutterRouteWithResult<R>` /
 `FlutterDialogRouteWithResult<R>` (Kotlin and Java) or conforming to `FlutterRouteWithResult` /
 `FlutterDialogRouteWithResult` (Swift, `ResultValue` associated type), and the generic
 overloads deliver an already-decoded `R?` - no casts, no `decodeResult` at call sites
 (the raw `decodeResult`/`encodeResult` codecs remain for the low-level `PageSettings`
-APIs). From Java the callback is a `Function1` lambda returning `Unit.INSTANCE`. The Flutter screen returns via `Route.popWithResult(value)` (full screen) or an
+APIs). The Flutter screen returns via `Route.popWithResult(value)` (full screen) or an
 `InlayDialogPage`/`InlayBottomSheetPage`'s `encodeResult:` + `Navigator.pop(context, value)`
 (dialog/sheet).
 
@@ -775,6 +793,41 @@ Transport: `InlayNavigatorHostApi` gained `@async pushForResult` / `presentDialo
 `pushNativeRouteForResult`, and `pop(result)` carries the value back. Per-container result
 callbacks live in process memory (Android: keyed by an Intent/dialog id; not restored across
 process death).
+
+#### Returning results on Android
+
+Android destroys and recreates an Activity on a config change (rotation, dark mode,
+multi-window resize). A plain callback passed to `push` would capture the Activity that was
+current when the screen was opened, so after a rotation the result would land on a destroyed
+instance and never show up. That's why Android results go through launchers registered up
+front, like `registerForActivityResult`:
+
+```kotlin
+class CheckoutActivity : AppCompatActivity() {
+  // Register as properties (or in onCreate), in the same order every time.
+  private val confirm = InlayNavigator.registerForResult<Boolean>(this) { confirmed ->
+    // Runs on the CheckoutActivity instance that is current right now.
+  }
+
+  fun onDeleteClicked() = confirm.presentDialog(ConfirmDeleteDialog(itemId = "42"))
+}
+```
+
+- `registerForResult` takes a `FragmentActivity` or a `Fragment` (dialogs then go to its
+  `childFragmentManager`). The launcher has `push`, `presentDialog`, `createFragment` and
+  `createDialogFragment`.
+- Each launched screen delivers exactly once. The result goes to the host instance that is
+  current when it arrives, once that instance is `STARTED` - results that arrive while the
+  host is stopped (e.g. a full-screen Flutter page on top) wait until it comes back.
+- A key saved in the host's saved state ties the recreated instance to the screens the old
+  one opened, which is why the registration order has to be stable.
+- On a config change, embedded fragments and dialogs are restored instead of reporting
+  `null`; they report `null` only when they really go away (back, barrier tap, host finished).
+- When the host is finished for good, its pending results are dropped.
+- The Flutter UI in a restored fragment or dialog starts again from its initial route - its
+  engine is recreated together with the container. Hosts that declare `configChanges` for
+  orientation and size avoid both the recreation and this reset.
+
 
 ### Schema Fingerprint (automatic drift detection)
 

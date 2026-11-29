@@ -19,15 +19,11 @@ import androidx.fragment.app.FragmentContainerView
  *
  * Usage:
  * ```kotlin
- * val dialogFragment = InlayNavigator.createDialogFragment(
- *     context, ConfirmDeleteDialog(itemId = "42")
- * )
- * dialogFragment.show(supportFragmentManager, "confirm-delete")
+ * InlayNavigator.presentDialog(activity, ConfirmDeleteDialog(itemId = "42"))
  * ```
  *
- * The child [InlayFlutterFragment] uses back-dispatcher mode, so Flutter's
- * `pop()` calls `onBackPressedDispatcher.onBackPressed()` which dismisses
- * this DialogFragment.
+ * Flutter's `pop()` in the child [InlayFlutterFragment] dismisses this
+ * DialogFragment.
  */
 class InlayFlutterDialogFragment : DialogFragment() {
 
@@ -41,9 +37,13 @@ class InlayFlutterDialogFragment : DialogFragment() {
         container: ViewGroup?,
         savedInstanceState: Bundle?,
     ): View {
-        return FragmentContainerView(requireContext()).apply {
-            id = View.generateViewId()
-        }
+        // The child Flutter fragment is restored into the container with the
+        // id it was added to, so the id must survive recreation - keep it in
+        // the arguments instead of generating a new one each time.
+        val args = requireArguments()
+        val containerId = args.getInt(ARG_CONTAINER_ID, View.NO_ID).takeIf { it != View.NO_ID }
+            ?: View.generateViewId().also { args.putInt(ARG_CONTAINER_ID, it) }
+        return FragmentContainerView(requireContext()).apply { id = containerId }
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -61,10 +61,6 @@ class InlayFlutterDialogFragment : DialogFragment() {
             arguments?.getString(InlayNavigator.EXTRA_RESULT_ID)?.let {
                 fragment.requireArguments().putString(InlayNavigator.EXTRA_RESULT_ID, it)
             }
-            // Dismiss the DialogFragment directly instead of going through
-            // onBackPressedDispatcher, which would re-enter the FlutterFragment's
-            // own back-pressed callback and finish the activity.
-            fragment.onPopOverride = { dismiss() }
             childFragmentManager.beginTransaction()
                 .replace(view.id, fragment)
                 .commitNow()
@@ -73,9 +69,12 @@ class InlayFlutterDialogFragment : DialogFragment() {
 
     override fun onDestroyView() {
         // Dismissed without an explicit result (barrier tap, back) - the
-        // caller still gets its callback, with null. deliverResult is
-        // exactly-once, so this is a no-op after pop(result).
-        InlayNavigator.deliverResult(arguments?.getString(InlayNavigator.EXTRA_RESULT_ID), null)
+        // caller still gets its result, null. deliverResult is exactly-once,
+        // so this is a no-op after pop(result). Skipped on a config change:
+        // the dialog is restored and stays open.
+        if (activity?.isChangingConfigurations != true) {
+            InlayNavigator.deliverResult(arguments?.getString(InlayNavigator.EXTRA_RESULT_ID), null)
+        }
         super.onDestroyView()
     }
 
@@ -93,4 +92,7 @@ class InlayFlutterDialogFragment : DialogFragment() {
         }
     }
 
+    private companion object {
+        const val ARG_CONTAINER_ID = "inlay_dialog_container_id"
+    }
 }

@@ -1,3 +1,8 @@
+# Unreleased
+
+- `InlayFlutterScreen` and `InlayFlutterDialog` survive a config change: the Flutter page or dialog is restored (instead of reporting `null`) and `onResult` reaches the recreated composable. Keep `isPresented` in `rememberSaveable` state.
+- **Breaking:** removed the raw `onResult: (Any?) -> Unit` overloads; use the typed route overloads.
+
 # 0.2.1
 
 - Version bump to stay in lockstep with `inlay` 0.2.1; no changes

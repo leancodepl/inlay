@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -96,8 +97,9 @@ class ComposeActivity : AppCompatActivity() {
 @Composable
 private fun ComposeHost() {
   val navController = rememberNavController()
-  var lastDialogResult by remember { mutableStateOf<String?>(null) }
-  var showConfirmDialog by remember { mutableStateOf(false) }
+  // Saveable, so an open dialog and its result survive a rotation.
+  var lastDialogResult by rememberSaveable { mutableStateOf<String?>(null) }
+  var showConfirmDialog by rememberSaveable { mutableStateOf(false) }
   NavHost(navController = navController, startDestination = "home") {
     composable("home") {
       Column(
