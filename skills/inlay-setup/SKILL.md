@@ -116,8 +116,7 @@ reference host: https://github.com/leancodepl/inlay/tree/main/example/example_an
    companion plugin.
 3. `Application.onCreate`: `InlayNavigator.init(applicationContext)` and, if the schema has
    native routes, `InlayNavigator.setNativeRouteHandler(...)`. From Java the object is
-   `InlayNavigator.INSTANCE`, and result callbacks are `Function1` lambdas returning
-   `Unit.INSTANCE`. Initialization may also be deferred - every navigation call initializes
+   `InlayNavigator.INSTANCE`. Initialization may also be deferred - every navigation call initializes
    on demand, and containers restored after process death re-register the engine group
    themselves.
 4. Any Activity hosting an `InlayFlutterFragment` (including via Compose's

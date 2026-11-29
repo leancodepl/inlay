@@ -1,3 +1,5 @@
+@file:OptIn(InlayInternalApi::class)
+
 package co.leancode.inlay
 
 import android.app.Activity
@@ -16,6 +18,7 @@ import io.flutter.embedding.engine.FlutterEngineGroupCache
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.FlutterInjector
 import io.flutter.plugin.common.StandardMessageCodec
+import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import java.nio.ByteBuffer
 
@@ -275,51 +278,47 @@ object InlayNavigator {
         context.startActivity(createIntent(context, route.toPageSettings()))
     }
 
+    // ── Results ──────────────────────────────────────────────────────────
+
     /**
-     * Push a Flutter screen that returns a typed result.
-     *
-     * [onResult] is invoked exactly once - with the decoded result the
-     * screen pops with, or `null` when it is dismissed without one. The
-     * callback lives in process memory: if the process is killed while the
-     * Flutter screen is open, it is not restored.
+     * Register [activity] for the results of Flutter screens and dialogs it
+     * opens, in the spirit of `registerForActivityResult`. Call it while the
+     * Activity is being created (as a property or in `onCreate`), in the same
+     * order every time, and launch through the returned launcher:
      *
      * ```kotlin
-     * InlayNavigator.push(context, CounterPage()) { count -> ... } // count: Long?
+     * private val counter = InlayNavigator.registerForResult<Long>(this) { count -> ... }
+     * // later, e.g. in a click listener:
+     * counter.push(CounterPage(seed = null))
      * ```
+     *
+     * [onResult] runs on the Activity instance that is current when the
+     * result arrives - also after a config change recreated it - once that
+     * instance is `STARTED`. It gets the decoded value the Flutter side
+     * popped with, or `null` when the screen was dismissed without one.
+     * Results live in process memory and are not restored after process
+     * death.
      */
-    fun <R : Any> push(
-        context: Context,
-        route: FlutterRouteWithResult<R>,
-        onResult: (R?) -> Unit,
-    ) {
-        init(context, prewarm = isPrewarmEnabled)
-        val intent = createIntent(context, route.toPageSettings())
-        intent.putExtra(
-            EXTRA_RESULT_ID,
-            registerResultCallback { raw -> onResult(route.decodeResult(raw)) },
-        )
-        context.startActivity(intent)
-    }
-
-    // ── Result plumbing ──────────────────────────────────────────────────
-
-    private val pendingResultCallbacks = mutableMapOf<String, (Any?) -> Unit>()
-
-    internal fun registerResultCallback(onResult: (Any?) -> Unit): String {
-        val id = java.util.UUID.randomUUID().toString()
-        synchronized(pendingResultCallbacks) { pendingResultCallbacks[id] = onResult }
-        return id
-    }
+    fun <R : Any> registerForResult(
+        activity: FragmentActivity,
+        onResult: InlayResultCallback<R>,
+    ): InlayResultLauncher<R> = InlayResultRegistry.register(activity, onResult)
 
     /**
-     * Delivers [result] to the callback registered under [id], exactly once
-     * (removal makes redundant deliveries no-ops).
+     * Fragment counterpart of [registerForResult]: [onResult] runs on the
+     * current instance of [fragment]; dialogs are shown in its
+     * `childFragmentManager`.
      */
-    internal fun deliverResult(id: String?, result: Any?) {
-        if (id == null) return
-        val callback = synchronized(pendingResultCallbacks) { pendingResultCallbacks.remove(id) }
-        callback?.invoke(result)
-    }
+    fun <R : Any> registerForResult(
+        fragment: Fragment,
+        onResult: InlayResultCallback<R>,
+    ): InlayResultLauncher<R> = InlayResultRegistry.register(fragment, onResult)
+
+    /**
+     * Delivers [result] for the screen registered under [id], exactly once
+     * (redundant deliveries are no-ops).
+     */
+    internal fun deliverResult(id: String?, result: Any?) = InlayResultRegistry.deliver(id, result)
 
     // ── Dialog API ────────────────────────────────────────────────────────
 
@@ -341,30 +340,6 @@ object InlayNavigator {
     }
 
     /**
-     * Present a Flutter dialog that returns a typed result.
-     *
-     * [onResult] is invoked exactly once - with the decoded result the
-     * dialog pops with, or `null` when it is dismissed without one
-     * (barrier tap, back).
-     *
-     * ```kotlin
-     * InlayNavigator.presentDialog(activity, ConfirmDeleteDialog(itemId = "42")) { confirmed -> ... }
-     * ```
-     */
-    fun <R : Any> presentDialog(
-        activity: FragmentActivity,
-        route: FlutterDialogRouteWithResult<R>,
-        onResult: (R?) -> Unit,
-    ) {
-        init(activity, prewarm = isPrewarmEnabled)
-        val page = route.toPageSettings()
-        val dialogFragment = createDialogFragment(activity, page) { raw ->
-            onResult(route.decodeResult(raw))
-        }
-        dialogFragment.show(activity.supportFragmentManager, page.routeId)
-    }
-
-    /**
      * Create a [InlayFlutterDialogFragment] configured for the given page.
      */
     fun createDialogFragment(
@@ -375,42 +350,27 @@ object InlayNavigator {
     }
 
     /**
-     * Create a [InlayFlutterDialogFragment] for a dialog that returns a
-     * typed result.
-     *
-     * [onResult] is invoked exactly once - with the decoded result, or
-     * `null` when the dialog is dismissed without one (barrier tap, back).
-     */
-    fun <R : Any> createDialogFragment(
-        context: Context,
-        route: FlutterDialogRouteWithResult<R>,
-        onResult: (R?) -> Unit,
-    ): InlayFlutterDialogFragment {
-        return createDialogFragment(context, route.toPageSettings()) { raw ->
-            onResult(route.decodeResult(raw))
-        }
-    }
-
-    /**
      * Low-level factory operating on raw [PageSettings]; prefer the typed
-     * route overloads. [onResult] receives the wire-format result the
-     * dialog pops with, or `null` on dismissal without one.
+     * route overloads. For a dialog that returns a result, use
+     * [InlayResultLauncher.presentDialog] instead.
      */
-    @JvmOverloads
     fun createDialogFragment(
         context: Context,
         page: PageSettings,
-        onResult: ((Any?) -> Unit)? = null,
     ): InlayFlutterDialogFragment {
         init(context, prewarm = isPrewarmEnabled)
         val fragment = InlayFlutterDialogFragment()
-        fragment.arguments = Bundle().apply {
-            writeRouteData(this, page)
-            if (onResult != null) {
-                putString(EXTRA_RESULT_ID, registerResultCallback(onResult))
-            }
-        }
+        fragment.arguments = Bundle().apply { writeRouteData(this, page) }
         return fragment
+    }
+
+    /** Dialog fragment that reports its result to a Flutter caller awaiting a Future. */
+    private fun createDialogFragmentForDart(
+        context: Context,
+        page: PageSettings,
+        onResult: (Any?) -> Unit,
+    ): InlayFlutterDialogFragment = createDialogFragment(context, page).apply {
+        requireArguments().putString(EXTRA_RESULT_ID, InlayResultRegistry.registerDirect(onResult))
     }
 
     /**
@@ -512,31 +472,14 @@ object InlayNavigator {
     }
 
     /**
-     * Create an [InlayFlutterFragment] for a Flutter page that returns a
-     * typed result.
-     *
-     * [onResult] is invoked exactly once — with the decoded result the
-     * Flutter page pops with, or `null` when the fragment is destroyed
-     * without one. Like Activity result callbacks, it lives in process
-     * memory and is not restored across process death.
+     * Low-level factory operating on raw [PageSettings]. For a page that
+     * returns a result, use [InlayResultLauncher.createFragment] instead.
      */
-    fun <R : Any> createFragment(
-        context: Context,
-        route: FlutterRouteWithResult<R>,
-        useBackDispatcher: Boolean = false,
-        onResult: (R?) -> Unit,
-    ): InlayFlutterFragment {
-        return createFragment(context, route.toPageSettings(), useBackDispatcher) { raw ->
-            onResult(route.decodeResult(raw))
-        }
-    }
-
     @JvmOverloads
     fun createFragment(
         context: Context,
         page: PageSettings,
         useBackDispatcher: Boolean = false,
-        onResult: ((Any?) -> Unit)? = null,
     ): InlayFlutterFragment {
         init(context, prewarm = isPrewarmEnabled)
         val initialRoute = encodePageSettings(page)
@@ -557,9 +500,6 @@ object InlayNavigator {
         writeRouteData(args, page)
         if (useBackDispatcher) {
             args.putBoolean(InlayFlutterFragment.ARG_USE_BACK_DISPATCHER, true)
-        }
-        if (onResult != null) {
-            args.putString(EXTRA_RESULT_ID, registerResultCallback(onResult))
         }
         return fragment
     }
@@ -666,7 +606,7 @@ object InlayNavigator {
             }
             override fun pushForResult(page: PageSettings, callback: (Result<Any?>) -> Unit) {
                 val intent = createIntent(activity, page)
-                intent.putExtra(EXTRA_RESULT_ID, registerResultCallback { callback(Result.success(it)) })
+                            intent.putExtra(EXTRA_RESULT_ID, InlayResultRegistry.registerDirect { callback(Result.success(it)) })
                 activity.startActivity(intent)
             }
             override fun pop(result: Any?) {
@@ -702,7 +642,7 @@ object InlayNavigator {
                     callback(Result.success(null))
                     return
                 }
-                val dialogFragment = createDialogFragment(activity, page) {
+                val dialogFragment = createDialogFragmentForDart(activity, page) {
                     callback(Result.success(it))
                 }
                 dialogFragment.show(fragmentActivity.supportFragmentManager, page.routeId)

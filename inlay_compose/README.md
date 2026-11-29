@@ -39,7 +39,7 @@ NavHost(navController, startDestination = "home") {
 }
 ```
 
-When Flutter calls `pop()`, the screen integrates with Compose Navigation's back stack via `onBackPressedDispatcher`. `onResult` is invoked exactly once - with the result the page pops with, or `null` when the destination leaves the composition without one.
+When Flutter calls `pop()`, the screen integrates with Compose Navigation's back stack via `onBackPressedDispatcher`. `onResult` is invoked exactly once - with the result the page pops with, or `null` when the destination leaves the composition without one. A rotation does not count as leaving: the page is restored and the result reaches the recreated composable.
 
 ## Show a Flutter dialog
 
@@ -48,8 +48,8 @@ When Flutter calls `pop()`, the screen integrates with Compose Navigation's back
 ```kotlin
 import co.leancode.inlay.compose.InlayFlutterDialog
 
-var showDialog by remember { mutableStateOf(false) }
-var lastResult by remember { mutableStateOf<String?>(null) }
+var showDialog by rememberSaveable { mutableStateOf(false) }
+var lastResult by rememberSaveable { mutableStateOf<String?>(null) }
 
 Button(onClick = { showDialog = true }) { Text("Delete") }
 
@@ -63,7 +63,7 @@ InlayFlutterDialog(
 )
 ```
 
-Do **not** wrap `InlayFlutterDialog` in a Compose `Dialog` or a Compose Navigation `dialog()` destination - it manages its own window (and a `FragmentManager` cannot attach fragments inside a Compose dialog window). `onDismissRequest` fires when the dialog goes away for any reason (Flutter pop, barrier tap, back); flip `isPresented` back to `false` there.
+Do **not** wrap `InlayFlutterDialog` in a Compose `Dialog` or a Compose Navigation `dialog()` destination - it manages its own window (and a `FragmentManager` cannot attach fragments inside a Compose dialog window). `onDismissRequest` fires when the dialog goes away for any reason (Flutter pop, barrier tap, back); flip `isPresented` back to `false` there. Keep `isPresented` in `rememberSaveable` state, so a dialog open during a rotation is restored and its result reaches the recreated composable.
 
 ## Documentation
 

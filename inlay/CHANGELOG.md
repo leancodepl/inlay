@@ -1,3 +1,9 @@
+# Unreleased
+
+- **Breaking (Android):** native callers now get screen results through `InlayNavigator.registerForResult<R>(activity or fragment) { ... }` and the returned `InlayResultLauncher` (`push`, `presentDialog`, `createFragment`, `createDialogFragment`). The `onResult` overloads of `push`, `presentDialog`, `createFragment` and `createDialogFragment` are removed: their callbacks captured the caller, so after a rotation the result went to a destroyed Activity.
+- Android: a Flutter fragment or dialog open during a config change (rotation, dark mode, resize) no longer reports `null` right away; it is restored and its result reaches the recreated caller.
+- Android: fixed a Flutter dialog disappearing after a config change.
+
 # 0.2.1
 
 - Android: fixed the TalkBack focus border not showing on Flutter screens embedded with `createFragment` and on Flutter dialogs.

@@ -5,17 +5,15 @@ import android.content.ContextWrapper
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import androidx.fragment.app.FragmentContainerView
 import co.leancode.inlay.FlutterRoute
 import co.leancode.inlay.FlutterRouteWithResult
-import co.leancode.inlay.InlayFlutterFragment
 import co.leancode.inlay.InlayNavigator
 import co.leancode.inlay.navigator.PageSettings
 
@@ -55,17 +53,18 @@ import co.leancode.inlay.navigator.PageSettings
  *
  * ### How it works
  *
- * Under the hood the composable creates an [InlayFlutterFragment] via
+ * Under the hood the composable creates an `InlayFlutterFragment` via
  * [InlayNavigator.createFragment] and embeds it with a
  * [FragmentContainerView]. The fragment is automatically added when the
  * composable enters the composition and removed when it leaves
- * (e.g. navigating away).
+ * (e.g. navigating away). On a config change the FragmentManager restores
+ * the fragment and the composable re-attaches it.
  *
  * ### Pop integration
  *
  * When Flutter code calls `pop()`, the composable uses
  * `onBackPressedDispatcher.onBackPressed()` (via the back-dispatcher mode
- * on [InlayFlutterFragment]), which integrates naturally with Compose
+ * on `InlayFlutterFragment`), which integrates naturally with Compose
  * Navigation's back-stack management.
  *
  * @param route    a [PageSettings] describing the Flutter page to display.
@@ -85,9 +84,10 @@ fun InlayFlutterScreen(
 /**
  * Overload for routes that return a typed result.
  *
- * [onResult] is invoked exactly once — with the decoded result the Flutter
+ * [onResult] is invoked exactly once - with the decoded result the Flutter
  * page pops with, or `null` when the composable leaves the composition
- * without one.
+ * without one. A config change (rotation) does not count as leaving: the
+ * page is restored and the result reaches the recreated composable.
  */
 @Composable
 fun <R : Any> InlayFlutterScreen(
@@ -95,35 +95,40 @@ fun <R : Any> InlayFlutterScreen(
     modifier: Modifier = Modifier,
     onResult: (R?) -> Unit,
 ) {
-    InlayFlutterScreen(route = route.toPageSettings(), modifier = modifier) { raw ->
-        onResult(route.decodeResult(raw))
+    val activity = requireFragmentActivity()
+    val launcher = rememberResultLauncher(activity, onResult)
+    FlutterFragmentHost(activity, modifier) {
+        launcher.createFragment(route, useBackDispatcher = true)
     }
 }
 
 /**
  * Low-level overload operating on raw [PageSettings]; prefer the typed
- * route overloads. [onResult] receives the wire-format result the Flutter
- * page pops with, or `null` when the composable leaves the composition
- * without one.
+ * route overloads.
  */
 @Composable
 fun InlayFlutterScreen(
     route: PageSettings,
     modifier: Modifier = Modifier,
-    onResult: ((Any?) -> Unit)? = null,
 ) {
-    val context = LocalContext.current
-    // Inside dialog windows (e.g. a Compose Navigation dialog() destination)
-    // LocalContext is a ContextThemeWrapper, not the Activity - unwrap it.
-    val activity = context.findFragmentActivity()
-        ?: error("InlayFlutterScreen must be hosted in a FragmentActivity")
-    val fragmentManager = activity.supportFragmentManager
+    val activity = requireFragmentActivity()
+    FlutterFragmentHost(activity, modifier) {
+        InlayNavigator.createFragment(activity, route, useBackDispatcher = true)
+    }
+}
 
-    val containerId = remember { View.generateViewId() }
-    val fragmentTag = remember { "inlay_flutter_$containerId" }
-    // The callback is registered once when the fragment is created; route
-    // pop(result) to whatever onResult the caller passed most recently.
-    val currentOnResult by rememberUpdatedState(onResult)
+@Composable
+private fun FlutterFragmentHost(
+    activity: FragmentActivity,
+    modifier: Modifier,
+    createFragment: () -> Fragment,
+) {
+    val fragmentManager = activity.supportFragmentManager
+    // Saved with the composition: after a config change the FragmentManager
+    // restores the fragment under this tag, and it needs a container with
+    // the same id.
+    val containerId = rememberSaveable { View.generateViewId() }
+    val fragmentTag = "inlay_flutter_$containerId"
 
     // 1. Create the container view for the fragment.
     AndroidView(
@@ -137,19 +142,23 @@ fun InlayFlutterScreen(
     //    Both sides live in a single DisposableEffect so they are always
     //    paired correctly.
     DisposableEffect(containerId, fragmentTag) {
-        val fragment = InlayNavigator.createFragment(
-            context = activity,
-            page = route,
-            useBackDispatcher = true,
-            onResult = { result -> currentOnResult?.invoke(result) },
-        )
-
-        fragmentManager.beginTransaction()
-            .replace(containerId, fragment, fragmentTag)
-            .commitNowAllowingStateLoss()
+        val restored = fragmentManager.findFragmentByTag(fragmentTag)
+        if (restored != null) {
+            // Restored after a config change, before this container existed,
+            // so the fragment has no view in it yet - rebuild the view here.
+            fragmentManager.beginTransaction().detach(restored).commitNowAllowingStateLoss()
+            fragmentManager.beginTransaction().attach(restored).commitNowAllowingStateLoss()
+        } else {
+            fragmentManager.beginTransaction()
+                .replace(containerId, createFragment(), fragmentTag)
+                .commitNowAllowingStateLoss()
+        }
 
         onDispose {
-            // Use async commit — the container view may already be detached
+            // On a config change the fragment is restored with the new
+            // Activity - keep it.
+            if (activity.isChangingConfigurations) return@onDispose
+            // Use async commit - the container view may already be detached
             // from the hierarchy by the time this runs, so a synchronous
             // commitNow can leave the FragmentManager in a broken state.
             try {
@@ -163,11 +172,18 @@ fun InlayFlutterScreen(
                 }
             } catch (_: Exception) {
                 // If cleanup fails the fragment will be destroyed together
-                // with the hosting Activity — safe to swallow.
+                // with the hosting Activity - safe to swallow.
             }
         }
     }
 }
+
+@Composable
+internal fun requireFragmentActivity(): FragmentActivity =
+    // Inside dialog windows (e.g. a Compose Navigation dialog() destination)
+    // LocalContext is a ContextThemeWrapper, not the Activity - unwrap it.
+    LocalContext.current.findFragmentActivity()
+        ?: error("inlay composables must be hosted in a FragmentActivity")
 
 internal tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {
     is FragmentActivity -> this
